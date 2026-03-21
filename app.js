@@ -84,57 +84,40 @@ function buildAppsScriptUrl(params) {
 }
 
 function fetchAdminDataFromSheet(password) {
-  return new Promise((resolve, reject) => {
-    const callbackName = '__adminCb_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
-    const endpoint = buildAppsScriptUrl({
-      action: 'adminData',
-      password: password,
-      callback: callbackName,
-    });
-
-    if (!endpoint) {
-      reject(new Error('Apps Script URL is not configured.'));
-      return;
-    }
-
-    const script = document.createElement('script');
-    let settled = false;
-
-    const cleanup = () => {
-      try { delete window[callbackName]; } catch { window[callbackName] = undefined; }
-      if (script.parentNode) script.parentNode.removeChild(script);
-    };
-
-    const timeout = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('Request timed out while loading admin data.'));
-    }, 10000);
-
-    window[callbackName] = (data) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      cleanup();
-      if (!data || data.ok !== true) {
-        reject(new Error(data && data.error ? data.error : 'Failed to load admin data.'));
-        return;
-      }
-      resolve(data);
-    };
-
-    script.onerror = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeout);
-      cleanup();
-      reject(new Error('Network error while reaching Apps Script endpoint.'));
-    };
-
-    script.src = endpoint;
-    document.head.appendChild(script);
+  const endpoint = buildAppsScriptUrl({
+    action: 'adminData',
+    password: password,
   });
+
+  if (!endpoint) {
+    return Promise.reject(new Error('Apps Script URL is not configured.'));
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+
+  return fetch(endpoint, { signal: controller.signal })
+    .then(res => {
+      clearTimeout(timeout);
+      if (!res.ok) throw new Error('Server error: ' + res.status);
+      return res.json();
+    })
+    .then(data => {
+      if (!data || data.ok !== true) {
+        throw new Error(data && data.error ? data.error : 'Failed to load admin data.');
+      }
+      return data;
+    })
+    .catch(err => {
+      clearTimeout(timeout);
+      if (err.name === 'AbortError') {
+        throw new Error('Request timed out while loading admin data.');
+      }
+      if (err.name === 'TypeError') {
+        throw new Error('Network error while reaching Apps Script endpoint.');
+      }
+      throw err;
+    });
 }
 
 /**
@@ -297,3 +280,4 @@ function showToast(message) {
   clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
 }
+

@@ -84,21 +84,18 @@ function buildAppsScriptUrl(params) {
 }
 
 function fetchAdminDataFromSheet(password) {
-  const endpoint = buildAppsScriptUrl({
-    action: 'adminData',
-    password: password,
-  });
+  const jsonEndpoint = buildAppsScriptUrl({ action: 'adminData', password: password });
 
-  if (!endpoint) {
+  if (!jsonEndpoint) {
     return Promise.reject(new Error('Apps Script URL is not configured.'));
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 15000);
+  const fetchTimeout = setTimeout(() => controller.abort(), 15000);
 
-  return fetch(endpoint, { signal: controller.signal })
+  return fetch(jsonEndpoint, { signal: controller.signal })
     .then(res => {
-      clearTimeout(timeout);
+      clearTimeout(fetchTimeout);
       if (!res.ok) throw new Error('Server error: ' + res.status);
       return res.json();
     })
@@ -109,15 +106,65 @@ function fetchAdminDataFromSheet(password) {
       return data;
     })
     .catch(err => {
-      clearTimeout(timeout);
+      clearTimeout(fetchTimeout);
+      /* fetch blocked by CORS on the GAS redirect — fall back to JSONP */
+      if (err.name === 'TypeError') {
+        return fetchAdminDataJsonp_(password);
+      }
       if (err.name === 'AbortError') {
         throw new Error('Request timed out while loading admin data.');
       }
-      if (err.name === 'TypeError') {
-        throw new Error('Network error while reaching Apps Script endpoint.');
-      }
       throw err;
     });
+}
+
+function fetchAdminDataJsonp_(password) {
+  const callbackName = '__adminCb_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+  const endpoint = buildAppsScriptUrl({
+    action: 'adminData',
+    password: password,
+    callback: callbackName,
+  });
+
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    let settled = false;
+
+    const cleanup = () => {
+      try { delete window[callbackName]; } catch { window[callbackName] = undefined; }
+      if (script.parentNode) script.parentNode.removeChild(script);
+    };
+
+    const timeout = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('Request timed out. Make sure the Apps Script is deployed as "Anyone can access".'));
+    }, 20000);
+
+    window[callbackName] = (data) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      cleanup();
+      if (!data || data.ok !== true) {
+        reject(new Error(data && data.error ? data.error : 'Failed to load admin data.'));
+        return;
+      }
+      resolve(data);
+    };
+
+    script.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      cleanup();
+      reject(new Error('Cannot reach the Apps Script. Check it is deployed as "Anyone can access".'));
+    };
+
+    script.src = endpoint;
+    document.head.appendChild(script);
+  });
 }
 
 /**
@@ -280,4 +327,3 @@ function showToast(message) {
   clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => toast.classList.remove('show'), 2600);
 }
-
